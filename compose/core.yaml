@@ -85,6 +85,10 @@ services:
       BOOT_SERVICE_HOST: "0.0.0.0"
       BOOT_SERVICE_ENABLE_AUTH: "false"
       BOOT_SERVICE_HSM_URL: "http://smd:27779"
+      BOOT_SERVICE_DATA_DIR: "/data"
+    # The non-root image needs writable storage. Sandbox state is disposable.
+    tmpfs:
+      - /data:mode=1777
     depends_on:
       smd:
         condition: service_healthy
