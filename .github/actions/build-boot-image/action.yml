@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 OpenCHAMI a Series of LF Projects, LLC
+# SPDX-License-Identifier: MIT
+name: Build boot-service candidate
+description: Build the Linux amd64 binary and package it using the checked-out release Dockerfile
+inputs:
+  source:
+    description: Path to the checked-out boot-service source, relative to the workspace
+    required: true
+outputs:
+  image_id:
+    description: Local immutable image ID
+    value: ${{ steps.image.outputs.id }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7.0.0
+      with:
+        go-version-file: ${{ inputs.source }}/go.mod
+        cache-dependency-path: ${{ inputs.source }}/go.sum
+    - id: image
+      shell: bash
+      working-directory: ${{ inputs.source }}
+      run: |
+        set -euo pipefail
+        build_dir=$(mktemp -d "${RUNNER_TEMP}/boot-image.XXXXXX")
+        mkdir -p "$build_dir/linux/amd64"
+        CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$build_dir/linux/amd64/boot-server" ./cmd/server
+        cp Dockerfile "$build_dir/"
+        docker build --platform linux/amd64 --iidfile "$build_dir/image.id" "$build_dir"
+        echo "id=$(cat "$build_dir/image.id")" >> "$GITHUB_OUTPUT"
