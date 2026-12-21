@@ -50,9 +50,10 @@ def measure(image, nodes, workers, output):
     return report
 
 
-def run_series(images, output_dir):
+def run_series(images, output_dir, max_p95_ratio=None):
     output_dir.mkdir(parents=True, exist_ok=True)
     failures = {}
+    regressions = []
     rows = []
     for nodes in (1000, 10000):
         for workers in (1, 4):
@@ -70,7 +71,13 @@ def run_series(images, output_dir):
                 baseline = samples.get("baseline")
                 ratio = "—"
                 if label == "candidate" and baseline:
-                    ratio = f"{sample['p95_ms'] / baseline['p95_ms']:.2f}×"
+                    measured = sample["p95_ms"] / baseline["p95_ms"]
+                    ratio = f"{measured:.2f}×"
+                    if max_p95_ratio is not None and measured > max_p95_ratio:
+                        regressions.append(
+                            f"{nodes} nodes / {workers} workers: warm p95 ratio "
+                            f"{measured:.6g} exceeded {max_p95_ratio:g}"
+                        )
                 peak_mib = sample["peak_memory_bytes"] / (1024 * 1024)
                 rows.append(
                     f"| {label} | {nodes} | {workers} | {sample['cold_ms']:.2f} "
@@ -92,8 +99,14 @@ def run_series(images, output_dir):
     ]
     for label, reason in failures.items():
         summary.extend(["", f"**{label} failed** at {reason}"])
+    if max_p95_ratio is not None:
+        summary.extend(
+            ["", f"Maximum candidate/baseline warm p95 ratio: {max_p95_ratio:g}."]
+        )
+    for regression in regressions:
+        summary.extend(["", f"**Latency budget exceeded** at {regression}"])
     (output_dir / "summary.md").write_text("\n".join(summary) + "\n")
-    return not failures
+    return not failures and not regressions
 
 
 def main():
@@ -103,11 +116,19 @@ def main():
         "--baseline", help="Local Docker image ID of the approved baseline"
     )
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument(
+        "--max-p95-ratio", type=float, help="Maximum candidate/baseline warm p95 ratio"
+    )
     args = parser.parse_args()
+    if args.max_p95_ratio is not None:
+        if not args.baseline:
+            parser.error("--max-p95-ratio requires a baseline")
+        if not math.isfinite(args.max_p95_ratio) or args.max_p95_ratio <= 0:
+            parser.error("--max-p95-ratio must be a finite positive number")
     images = {"candidate": args.candidate}
     if args.baseline:
         images["baseline"] = args.baseline
-    return 0 if run_series(images, args.output_dir) else 1
+    return 0 if run_series(images, args.output_dir, args.max_p95_ratio) else 1
 
 
 if __name__ == "__main__":

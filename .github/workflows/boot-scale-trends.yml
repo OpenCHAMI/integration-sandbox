@@ -99,12 +99,16 @@ jobs:
       - name: Measure on the same runner
         env:
           CANDIDATE_IMAGE: ${{ steps.candidate.outputs.image_id }}
+          MAX_P95_RATIO: ${{ vars.BOOT_SCALE_MAX_P95_RATIO }}
         run: |
           set -euo pipefail
           args=(--candidate "$CANDIDATE_IMAGE" --output-dir results)
           if [[ -n "$BASELINE_IMAGE" ]]; then
             docker pull "$BASELINE_IMAGE"
             args+=(--baseline "$(docker image inspect --format '{{.Id}}' "$BASELINE_IMAGE")")
+          fi
+          if [[ -n "$MAX_P95_RATIO" ]]; then
+            args+=(--max-p95-ratio "$MAX_P95_RATIO")
           fi
           python3 tests/boot_scale/trends.py "${args[@]}"
 

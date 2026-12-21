@@ -7,6 +7,7 @@ on:
       - tests/boot_scale/**
       - .github/actions/build-boot-image/**
       - .github/workflows/boot-scale.yml
+      - .github/workflows/boot-scale-trends.yml
   workflow_dispatch:
     inputs:
       boot_revision:
@@ -41,6 +42,9 @@ jobs:
           repository: OpenCHAMI/integration-sandbox
           ref: ${{ env.HARNESS_SHA }}
           persist-credentials: false
+      - name: Check trend comparisons
+        working-directory: tests/boot_scale
+        run: python3 -m unittest -v test_trends
       - uses: actions/checkout@v7.0.1
         with:
           repository: ${{ inputs.sandbox_revision && github.repository || 'OpenCHAMI/boot-service' }}
