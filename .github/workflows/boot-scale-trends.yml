@@ -1,0 +1,126 @@
+# SPDX-FileCopyrightText: 2026 OpenCHAMI Contributors
+# SPDX-License-Identifier: MIT
+name: Boot inventory performance
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: "OpenCHAMI/boot-service commit (default: current main)"
+        type: string
+      baseline_image:
+        description: "Known-good boot-service digest (default: BOOT_SCALE_BASELINE_IMAGE)"
+        type: string
+  workflow_call:
+    inputs:
+      sandbox_revision:
+        description: "Full SHA of the integration-sandbox revision in the workflow reference"
+        type: string
+        required: true
+      candidate_sha:
+        description: "Full OpenCHAMI/boot-service commit to qualify"
+        type: string
+        required: true
+      baseline_image:
+        description: "Known-good ghcr.io/openchami/boot-service@sha256 digest"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      BASELINE_IMAGE: ${{ inputs.baseline_image || vars.BOOT_SCALE_BASELINE_IMAGE }}
+      HARNESS_SHA: ${{ inputs.sandbox_revision || github.sha }}
+    steps:
+      - name: Validate source and baseline
+        env:
+          CALLER_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "${CALLER_REPO,,}" in
+            openchami/integration-sandbox|openchami/boot-service) ;;
+            *) echo "::error::Expected an OpenCHAMI sandbox or boot-service run"; exit 1 ;;
+          esac
+          if [[ ! "$HARNESS_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::sandbox_revision must be a full sandbox commit SHA"
+            exit 1
+          fi
+          if [[ -n "$CANDIDATE_SHA" && ! "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::candidate_sha must be a full boot-service commit SHA"
+            exit 1
+          fi
+          if [[ -n "$BASELINE_IMAGE" && ! "$BASELINE_IMAGE" =~ ^ghcr\.io/openchami/boot-service@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Use an immutable ghcr.io/openchami/boot-service baseline digest"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: OpenCHAMI/integration-sandbox
+          ref: ${{ env.HARNESS_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: OpenCHAMI/boot-service
+          ref: ${{ inputs.candidate_sha || 'main' }}
+          path: boot-candidate
+          persist-credentials: false
+
+      - name: Build candidate
+        id: candidate
+        uses: ./.github/actions/build-boot-image
+        with:
+          source: boot-candidate
+
+      - name: Record candidate and runner
+        env:
+          CANDIDATE_IMAGE: ${{ steps.candidate.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          jq -n \
+            --arg commit "$(git -C boot-candidate rev-parse HEAD)" \
+            --arg harness "$(git rev-parse HEAD)" \
+            --arg candidate "$CANDIDATE_IMAGE" --arg baseline "$BASELINE_IMAGE" \
+            --arg runner "${ImageOS:-} ${ImageVersion:-} $RUNNER_ARCH" \
+            --arg docker "$(docker version --format '{{.Server.Version}}')" \
+            --arg cpus "$(nproc)" \
+            --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{commit:$commit,harness:$harness,candidate_image_id:$candidate,baseline_digest:$baseline,runner:$runner,docker:$docker,cpus:$cpus,run:$url}' \
+            > results/provenance.json
+
+      - name: Measure on the same runner
+        env:
+          CANDIDATE_IMAGE: ${{ steps.candidate.outputs.image_id }}
+          MAX_P95_RATIO: ${{ vars.BOOT_SCALE_MAX_P95_RATIO }}
+        run: |
+          set -euo pipefail
+          args=(--candidate "$CANDIDATE_IMAGE" --output-dir results)
+          if [[ -n "$BASELINE_IMAGE" ]]; then
+            docker pull "$BASELINE_IMAGE"
+            args+=(--baseline "$(docker image inspect --format '{{.Id}}' "$BASELINE_IMAGE")")
+          fi
+          if [[ -n "$MAX_P95_RATIO" ]]; then
+            args+=(--max-p95-ratio "$MAX_P95_RATIO")
+          fi
+          python3 tests/boot_scale/trends.py "${args[@]}"
+
+      - name: Summarize measurements
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -f results/summary.md ]]; then
+            cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: boot-scale-trends-${{ github.run_id }}-${{ github.run_attempt }}
+          path: results/
+          retention-days: 30
