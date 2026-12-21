@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 OpenCHAMI a Series of LF Projects, LLC
+# SPDX-License-Identifier: MIT
+name: Boot-scale regression
+on:
+  pull_request:
+    paths:
+      - tests/boot_scale/**
+      - .github/actions/build-boot-image/**
+      - .github/workflows/boot-scale.yml
+  workflow_dispatch:
+    inputs:
+      boot_revision:
+        description: Full boot-service commit SHA (defaults to v0.4.0)
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      sandbox_revision:
+        description: Full SHA of the same integration-sandbox revision as this workflow
+        type: string
+        required: true
+      boot_revision:
+        description: Full SHA of the boot-service caller commit (including a PR merge commit)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  boot-scale:
+    name: 10k registered nodes (4 clients)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BOOT_SHA: ${{ inputs.boot_revision || '2b3b39a0e27edadbf694bf2f9baf4a175a36fc91' }}
+      HARNESS_SHA: ${{ inputs.sandbox_revision || github.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: OpenCHAMI/integration-sandbox
+          ref: ${{ env.HARNESS_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.sandbox_revision && github.repository || 'OpenCHAMI/boot-service' }}
+          ref: ${{ env.BOOT_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify checkout provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HARNESS_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$BOOT_SHA"
+      - uses: ./.github/actions/build-boot-image
+        id: candidate
+        with:
+          source: candidate
+      - name: Exercise 10k registered nodes
+        env:
+          BOOT_IMAGE: ${{ steps.candidate.outputs.image_id }}
+        run: python3 tests/boot_scale/run.py --image "$BOOT_IMAGE" --output logs/boot-scale/result.json
+      - name: Record candidate and harness revisions
+        if: always()
+        run: |
+          mkdir -p logs/boot-scale
+          printf 'boot_revision=%s\nsandbox_revision=%s\n' "$BOOT_SHA" "$HARNESS_SHA" > logs/boot-scale/revisions.txt
+      - uses: actions/upload-artifact@v7.0.1
+        if: always()
+        with:
+          name: boot-scale-${{ github.run_attempt }}
+          path: logs/boot-scale/

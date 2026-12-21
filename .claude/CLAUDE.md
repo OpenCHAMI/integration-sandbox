@@ -59,3 +59,7 @@ Everything else (`make build-images`, `make up`, `make seed`, `make test`, `make
    script that owned the matching `up`.
 6. **Pre-approved tools** are listed in `.claude/settings.json`; if you
    need something outside that list (e.g. `git`), ask.
+
+The boot-scale workflow creates a disposable single-service container, separate
+from the eight BMC emulators. Its generated xnames and random loopback host
+port are described in `docs/boot-scale.md`.
